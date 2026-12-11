@@ -1,4 +1,5 @@
 #include "floating.h"
+#include <windowsx.h>
 
 namespace
 {
@@ -106,15 +107,15 @@ LRESULT CALLBACK FloatingProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (shot)
         {
             shot->dragging = true;
-            shot->dragOffset.x = LOWORD(lParam);
-            shot->dragOffset.y = HIWORD(lParam);
+            shot->dragOffset = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             SetCapture(hwnd);
+            SetFocus(hwnd);
         }
         return 0;
     case WM_MOUSEMOVE:
         if (shot && shot->dragging && (wParam & MK_LBUTTON))
         {
-            POINT pt{ LOWORD(lParam), HIWORD(lParam) };
+            POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             ClientToScreen(hwnd, &pt);
             SetWindowPos(hwnd, nullptr,
                          pt.x - shot->dragOffset.x,
@@ -130,6 +131,9 @@ LRESULT CALLBACK FloatingProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
     case WM_LBUTTONDBLCLK:
+        if (shot)
+            shot->dragging = false;
+        ReleaseCapture();
         DestroyWindow(hwnd);
         return 0;
     case WM_RBUTTONUP:
@@ -199,6 +203,7 @@ std::vector<FloatingShot*> g_shots;
 void RegisterFloatingClass(HINSTANCE instance)
 {
     WNDCLASSEXW wc{ sizeof(wc) };
+    wc.style = CS_DBLCLKS; // required for WM_LBUTTONDBLCLK
     wc.lpfnWndProc = FloatingProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
