@@ -19,9 +19,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/gn131131/ScreenCapPlus/releases) 页面，打开最新版本后下载附件里的 **`ScreenCapPlus.exe`**，保存后直接运行即可。
-
-> 只有把 exe 作为 Release 的 **Assets（附件）** 上传后，别人才能在 Release 页直接下载。仅发布源码压缩包时看不到独立 exe。
+到 [Releases](https://github.com/gn131131/ScreenCapPlus/releases) 下载最新的 `ScreenCapPlus.exe`，直接运行即可。
 
 ## 运行要求
 
