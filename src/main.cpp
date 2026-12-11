@@ -3,10 +3,15 @@
 
 namespace
 {
+constexpr wchar_t kMutexName[] = L"Local\\ScreenCapPlus.SingleInstance.Pumpking";
+
 NOTIFYICONDATAW g_tray{};
 HWND g_trayWnd = nullptr;
 bool g_capturing = false;
 ULONG_PTR g_gdiplusToken = 0;
+HANDLE g_mutex = nullptr;
+HICON g_iconLarge = nullptr;
+HICON g_iconSmall = nullptr;
 
 void ShowTrayMenu(HWND hwnd)
 {
@@ -78,10 +83,33 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
+
+BOOL CALLBACK FocusExistingEnum(HWND hwnd, LPARAM)
+{
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, 64) && wcscmp(cls, L"ScreenCapPlusTray") == 0)
+    {
+        // Wake the existing instance: flash tray by posting capture start is too aggressive;
+        // just bring any owned top-level attention via tray balloon-less foreground attempt.
+        SetForegroundWindow(hwnd);
+        return FALSE;
+    }
+    return TRUE;
+}
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
+    g_mutex = CreateMutexW(nullptr, TRUE, kMutexName);
+    if (g_mutex == nullptr)
+        return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        EnumWindows(FocusExistingEnum, 0);
+        CloseHandle(g_mutex);
+        return 0;
+    }
+
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     Gdiplus::GdiplusStartupInput gdiplusInput;
@@ -90,9 +118,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     RegisterCaptureClass(instance);
     RegisterFloatingClass(instance);
 
+    const int cx = GetSystemMetrics(SM_CXICON);
+    const int cy = GetSystemMetrics(SM_CYICON);
+    const int cxSm = GetSystemMetrics(SM_CXSMICON);
+    const int cySm = GetSystemMetrics(SM_CYSMICON);
+    g_iconLarge = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR));
+    g_iconSmall = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, cxSm, cySm, LR_DEFAULTCOLOR));
+    if (!g_iconLarge)
+        g_iconLarge = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
+    if (!g_iconSmall)
+        g_iconSmall = g_iconLarge;
+
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.lpfnWndProc = TrayProc;
     wc.hInstance = instance;
+    wc.hIcon = g_iconLarge;
+    wc.hIconSm = g_iconSmall;
     wc.lpszClassName = L"ScreenCapPlusTray";
     RegisterClassExW(&wc);
 
@@ -107,9 +150,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     g_tray.uID = 1;
     g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_tray.uCallbackMessage = WM_TRAYICON;
-    g_tray.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
-    if (!g_tray.hIcon)
-        g_tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_tray.hIcon = g_iconSmall ? g_iconSmall : g_iconLarge;
     wcscpy_s(g_tray.szTip, L"ScreenCapPlus — 点击开始截图");
     Shell_NotifyIconW(NIM_ADD, &g_tray);
 
@@ -120,6 +161,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         DispatchMessageW(&msg);
     }
 
+    Shell_NotifyIconW(NIM_DELETE, &g_tray);
+    if (g_iconSmall && g_iconSmall != g_iconLarge)
+        DestroyIcon(g_iconSmall);
+    if (g_iconLarge)
+        DestroyIcon(g_iconLarge);
     Gdiplus::GdiplusShutdown(g_gdiplusToken);
+    if (g_mutex)
+    {
+        ReleaseMutex(g_mutex);
+        CloseHandle(g_mutex);
+    }
     return static_cast<int>(msg.wParam);
 }
