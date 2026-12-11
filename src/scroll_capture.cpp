@@ -3,19 +3,20 @@
 
 namespace
 {
-constexpr wchar_t kPickerClass[] = L"ScreenCapPlusScrollPicker";
+constexpr wchar_t kFrameClass[] = L"ScreenCapPlusScrollFrame";
 constexpr int kMaxResultHeight = 32000;
-constexpr int kMaxPages = 80;
-constexpr int kScrollSettleMs = 240;
+constexpr int kMaxPages = 100;
+constexpr int kScrollSettleMs = 280;
 constexpr int kUnchangedLimit = 3;
 
 struct PickerState
 {
-    std::vector<HWND> overlays;
-    RECT targetRect{};
+    HWND frame = nullptr;
     HWND targetWnd = nullptr;
+    RECT targetRect{};
     bool finished = false;
     bool success = false;
+    bool wasDown = false;
 };
 
 PickerState* g_picker = nullptr;
@@ -28,58 +29,100 @@ RECT ScreenRectOfWindow(HWND hwnd)
     return r;
 }
 
+bool SameRect(const RECT& a, const RECT& b)
+{
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
 HWND PickTargetAtCursor(POINT pt)
 {
-    for (HWND overlay : g_picker->overlays)
-        SetWindowPos(overlay, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW | SWP_NOACTIVATE);
-
     HWND hit = WindowFromPoint(pt);
-
-    for (HWND overlay : g_picker->overlays)
-        SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-
     if (!hit)
         return nullptr;
 
+    // Skip our highlight frame (also marked WS_EX_TRANSPARENT / HTTRANSPARENT).
+    wchar_t cls[64]{};
+    if (GetClassNameW(hit, cls, 64) && wcscmp(cls, kFrameClass) == 0)
+        return g_picker ? g_picker->targetWnd : nullptr;
+
+    // Deepest visible child under the point.
+    HWND root = GetAncestor(hit, GA_ROOT);
+    POINT client = pt;
+    ScreenToClient(root, &client);
+    HWND deep = RealChildWindowFromPoint(root, client);
+    if (deep)
+        hit = deep;
+
+    // Climb to a usable sized window (avoid tiny chrome pieces).
     HWND cur = hit;
     HWND best = hit;
-    for (int i = 0; i < 8 && cur; ++i)
+    for (int i = 0; i < 10 && cur; ++i)
     {
         RECT r = ScreenRectOfWindow(cur);
-        if (RectWidth(r) >= 80 && RectHeight(r) >= 80)
+        const int w = RectWidth(r);
+        const int h = RectHeight(r);
+        if (w >= 120 && h >= 120 && w < GetSystemMetrics(SM_CXVIRTUALSCREEN) + 20)
             best = cur;
+
+        DWORD style = static_cast<DWORD>(GetWindowLongPtrW(cur, GWL_STYLE));
+        if ((style & WS_VSCROLL) || (style & WS_HSCROLL))
+        {
+            best = cur;
+            break;
+        }
+
         HWND parent = GetParent(cur);
-        if (!parent || parent == GetDesktopWindow())
+        if (!parent)
             break;
         cur = parent;
-    }
-
-    HWND root = GetAncestor(best, GA_ROOT);
-    if (root && root != best)
-    {
-        RECT rb = ScreenRectOfWindow(best);
-        RECT rr = ScreenRectOfWindow(root);
-        const double areaB = double(RectWidth(rb)) * RectHeight(rb);
-        const double areaR = double(RectWidth(rr)) * RectHeight(rr);
-        if (areaR > 0 && areaB / areaR > 0.85)
-            best = root;
     }
     return best;
 }
 
+void ApplyFrameRegion(HWND frame, const RECT& screenRect)
+{
+    if (!frame || RectEmpty(screenRect))
+    {
+        SetWindowRgn(frame, nullptr, TRUE);
+        return;
+    }
+
+    const int border = 3;
+    RECT outer = screenRect;
+    InflateRect(&outer, border, border);
+
+    // Move frame window to cover outer bounds.
+    SetWindowPos(frame, HWND_TOPMOST,
+                 outer.left, outer.top,
+                 RectWidth(outer), RectHeight(outer),
+                 SWP_NOACTIVATE);
+
+    // Region = outer border ring only (hole in the middle = click-through to target).
+    HRGN rgnOuter = CreateRectRgn(0, 0, RectWidth(outer), RectHeight(outer));
+    HRGN rgnInner = CreateRectRgn(border, border,
+                                  RectWidth(outer) - border,
+                                  RectHeight(outer) - border);
+    CombineRgn(rgnOuter, rgnOuter, rgnInner, RGN_DIFF);
+    DeleteObject(rgnInner);
+    SetWindowRgn(frame, rgnOuter, TRUE); // takes ownership of rgnOuter
+}
+
 void UpdateHighlight(HWND target)
 {
-    if (!g_picker)
+    if (!g_picker || !g_picker->frame)
         return;
+
     g_picker->targetWnd = target;
     g_picker->targetRect = ScreenRectOfWindow(target);
-    for (HWND overlay : g_picker->overlays)
+    if (!target || RectEmpty(g_picker->targetRect))
     {
-        if (overlay)
-            InvalidateRect(overlay, nullptr, FALSE);
+        ShowWindow(g_picker->frame, SW_HIDE);
+        return;
     }
+
+    ApplyFrameRegion(g_picker->frame, g_picker->targetRect);
+    ShowWindow(g_picker->frame, SW_SHOWNA);
+    InvalidateRect(g_picker->frame, nullptr, TRUE);
 }
 
 void FinishPicker(bool ok)
@@ -88,12 +131,11 @@ void FinishPicker(bool ok)
         return;
     g_picker->finished = true;
     g_picker->success = ok;
-    for (HWND overlay : g_picker->overlays)
+    if (g_picker->frame)
     {
-        if (overlay)
-            DestroyWindow(overlay);
+        DestroyWindow(g_picker->frame);
+        g_picker->frame = nullptr;
     }
-    g_picker->overlays.clear();
 }
 
 struct DibBits
@@ -129,7 +171,31 @@ bool GetDib(HBITMAP bmp, DibBits& out)
     return got == out.height;
 }
 
-// Returns how many top rows of `next` already exist at the bottom of `prev` (skip when appending).
+double FrameDifference(const DibBits& a, const DibBits& b)
+{
+    if (a.width != b.width || a.height != b.height || a.height <= 0)
+        return 1e9;
+
+    double score = 0;
+    int samples = 0;
+    for (int y = 0; y < a.height; y += 3)
+    {
+        const BYTE* pa = a.bytes.data() + static_cast<size_t>(y) * a.stride;
+        const BYTE* pb = b.bytes.data() + static_cast<size_t>(y) * b.stride;
+        for (int x = 0; x < a.width; x += 3)
+        {
+            const int i = x * 3;
+            const int dr = int(pa[i]) - int(pb[i]);
+            const int dg = int(pa[i + 1]) - int(pb[i + 1]);
+            const int db = int(pa[i + 2]) - int(pb[i + 2]);
+            score += dr * dr + dg * dg + db * db;
+            ++samples;
+        }
+    }
+    return samples ? score / samples : 1e9;
+}
+
+// How many top rows of `next` overlap the bottom of `prev` and should be skipped when appending.
 int FindAppendSkip(const DibBits& prev, const DibBits& next)
 {
     if (prev.width != next.width || prev.height <= 0 || next.height <= 0)
@@ -137,12 +203,10 @@ int FindAppendSkip(const DibBits& prev, const DibBits& next)
 
     const int w = prev.width;
     const int h = prev.height;
-    const int band = (std::min)(h / 3, 160);
-    if (band < 8)
-        return next.height;
-
+    const int band = (std::clamp)(h / 4, 24, 200);
     const int prevStart = h - band;
-    int bestDelta = h - band;
+
+    int bestDelta = -1;
     double bestScore = 1e100;
 
     for (int delta = 0; delta <= h - band; ++delta)
@@ -153,7 +217,7 @@ int FindAppendSkip(const DibBits& prev, const DibBits& next)
         {
             const BYTE* a = prev.bytes.data() + static_cast<size_t>(prevStart + y) * prev.stride;
             const BYTE* b = next.bytes.data() + static_cast<size_t>(delta + y) * next.stride;
-            for (int x = 0; x < w; x += 4)
+            for (int x = 0; x < w; x += 3)
             {
                 const int i = x * 3;
                 const int dr = int(a[i]) - int(b[i]);
@@ -172,8 +236,8 @@ int FindAppendSkip(const DibBits& prev, const DibBits& next)
         }
     }
 
-    if (bestScore > 2800.0)
-        return next.height; // unreliable
+    if (bestDelta < 0 || bestScore > 3500.0)
+        return -1; // failed
 
     return bestDelta + band;
 }
@@ -187,11 +251,11 @@ HBITMAP AppendBitmap(HBITMAP base, HBITMAP next, int skipTop)
         return nullptr;
 
     skipTop = (std::max)(0, (std::min)(skipTop, static_cast<int>(bb.bmHeight)));
-    const int addH = bb.bmHeight - skipTop;
+    const int addH = static_cast<int>(bb.bmHeight) - skipTop;
     if (addH <= 0)
-        return static_cast<HBITMAP>(CopyImage(base, IMAGE_BITMAP, 0, 0, 0));
+        return nullptr;
 
-    const int outH = ab.bmHeight + addH;
+    const int outH = static_cast<int>(ab.bmHeight) + addH;
     if (outH > kMaxResultHeight)
         return nullptr;
 
@@ -218,30 +282,35 @@ void ScrollTarget(HWND hwnd, const RECT& rect)
 {
     const int cx = (rect.left + rect.right) / 2;
     const int cy = (rect.top + rect.bottom) / 2;
+
+    // Focus the target so wheel/scroll messages apply.
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
     SetCursorPos(cx, cy);
-    Sleep(20);
+    Sleep(40);
 
-    INPUT in{};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = MOUSEEVENTF_WHEEL;
-    in.mi.mouseData = static_cast<DWORD>(-WHEEL_DELTA * 3);
-    SendInput(1, &in, sizeof(INPUT));
+    INPUT inputs[1]{};
+    inputs[0].type = INPUT_MOUSE;
+    inputs[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
+    inputs[0].mi.mouseData = static_cast<DWORD>(-WHEEL_DELTA * 4);
+    SendInput(1, inputs, sizeof(INPUT));
 
-    PostMessageW(hwnd, WM_VSCROLL, MAKEWPARAM(SB_PAGEDOWN, 0), 0);
     PostMessageW(hwnd, WM_MOUSEWHEEL,
-                 MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA * 3)),
+                 MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA * 4)),
                  MAKELPARAM(static_cast<WORD>(cx), static_cast<WORD>(cy)));
+    PostMessageW(hwnd, WM_VSCROLL, MAKEWPARAM(SB_PAGEDOWN, 0), 0);
+    PostMessageW(hwnd, WM_VSCROLL, MAKEWPARAM(SB_LINEDOWN, 0), 0);
 }
 
 HBITMAP RunScrollEngine(HWND target, RECT rect)
 {
-    if (RectWidth(rect) < 20 || RectHeight(rect) < 20)
+    if (!IsWindow(target) || RectWidth(rect) < 40 || RectHeight(rect) < 40)
         return nullptr;
 
-    rect.left += 1;
-    rect.top += 1;
-    rect.right -= 1;
-    rect.bottom -= 1;
+    // Shrink a bit to avoid window chrome shadows affecting stitch.
+    InflateRect(&rect, -2, -2);
+    if (RectWidth(rect) < 40 || RectHeight(rect) < 40)
+        return nullptr;
 
     HBITMAP result = CaptureMonitorBitmap(rect);
     if (!result)
@@ -258,6 +327,15 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
         ScrollTarget(target, rect);
         Sleep(kScrollSettleMs);
 
+        // Pump messages so target UI can update.
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(60);
+
         HBITMAP frame = CaptureMonitorBitmap(rect);
         if (!frame)
             break;
@@ -269,7 +347,24 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
             break;
         }
 
-        const int skip = FindAppendSkip(prevBits, nextBits);
+        const double diff = FrameDifference(prevBits, nextBits);
+        if (diff < 25.0)
+        {
+            // Visually unchanged — likely bottom.
+            ++unchanged;
+            DeleteObject(frame);
+            if (unchanged >= kUnchangedLimit)
+                break;
+            continue;
+        }
+
+        int skip = FindAppendSkip(prevBits, nextBits);
+        if (skip < 0)
+        {
+            // Correlation failed but frames differ: append lower half as fallback.
+            skip = nextBits.height / 2;
+        }
+
         const int added = nextBits.height - skip;
         if (added <= 2)
         {
@@ -304,110 +399,80 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
     return result;
 }
 
-LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg)
     {
-    case WM_TIMER:
-        if (wParam == 1 && g_picker && !g_picker->finished)
-        {
-            POINT pt{};
-            GetCursorPos(&pt);
-            HWND target = PickTargetAtCursor(pt);
-            if (target != g_picker->targetWnd)
-                UpdateHighlight(target);
-        }
-        return 0;
-    case WM_LBUTTONUP:
-        if (g_picker && !g_picker->finished && g_picker->targetWnd && !RectEmpty(g_picker->targetRect))
-            FinishPicker(true);
-        return 0;
-    case WM_RBUTTONUP:
-        FinishPicker(false);
-        return 0;
-    case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE)
-            FinishPicker(false);
-        return 0;
     case WM_PAINT:
     {
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
-        RECT client{};
-        GetClientRect(hwnd, &client);
-
-        HDC dimDc = CreateCompatibleDC(hdc);
-        HBITMAP dimBmp = CreateCompatibleBitmap(hdc, client.right, client.bottom);
-        HGDIOBJ old = SelectObject(dimDc, dimBmp);
-        HBRUSH brush = CreateSolidBrush(RGB(0, 0, 0));
-        FillRect(dimDc, &client, brush);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH brush = CreateSolidBrush(RGB(0, 174, 255));
+        FillRect(hdc, &rc, brush);
         DeleteObject(brush);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 90, 0 };
-        AlphaBlend(hdc, 0, 0, client.right, client.bottom, dimDc, 0, 0, client.right, client.bottom, bf);
-        SelectObject(dimDc, old);
-        DeleteObject(dimBmp);
-        DeleteDC(dimDc);
-
-        if (g_picker && !RectEmpty(g_picker->targetRect))
-        {
-            RECT screen = g_picker->targetRect;
-            POINT origin{ 0, 0 };
-            ClientToScreen(hwnd, &origin);
-            RECT local{
-                screen.left - origin.x,
-                screen.top - origin.y,
-                screen.right - origin.x,
-                screen.bottom - origin.y
-            };
-
-            // Clear the highlighted region so the target stays visible.
-            HDC screenDc = GetDC(nullptr);
-            BitBlt(hdc, local.left, local.top, RectWidth(local), RectHeight(local),
-                   screenDc, screen.left, screen.top, SRCCOPY);
-            ReleaseDC(nullptr, screenDc);
-
-            HPEN pen = CreatePen(PS_SOLID, 3, RGB(0, 174, 255));
-            HGDIOBJ oldPen = SelectObject(hdc, pen);
-            HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            Rectangle(hdc, local.left, local.top, local.right, local.bottom);
-            SelectObject(hdc, oldBrush);
-            SelectObject(hdc, oldPen);
-            DeleteObject(pen);
-
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            const wchar_t* tip = L"点击开始滚动截屏 · Esc 取消";
-            TextOutW(hdc, local.left, (std::max)(0L, local.top - 22L), tip, static_cast<int>(wcslen(tip)));
-        }
-        else
-        {
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            const wchar_t* tip = L"将指针移到要滚动截取的区域 · Esc 取消";
-            TextOutW(hdc, 24, 24, tip, static_cast<int>(wcslen(tip)));
-        }
-
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_NCHITTEST:
+        // Never take mouse — clicks go to the window underneath.
+        return HTTRANSPARENT;
     case WM_ERASEBKGND:
         return 1;
-    case WM_SETCURSOR:
-        SetCursor(LoadCursorW(nullptr, IDC_CROSS));
-        return TRUE;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool PickerTick()
+{
+    if (!g_picker || g_picker->finished)
+        return false;
+
+    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+    {
+        FinishPicker(false);
+        return false;
+    }
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    HWND target = PickTargetAtCursor(pt);
+    RECT rect = ScreenRectOfWindow(target);
+    if (target != g_picker->targetWnd || !SameRect(rect, g_picker->targetRect))
+        UpdateHighlight(target);
+
+    const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (down && !g_picker->wasDown)
+    {
+        // Click edge: confirm current highlight.
+        if (g_picker->targetWnd && !RectEmpty(g_picker->targetRect))
+        {
+            // Ignore clicks on taskbar / tray.
+            HWND root = GetAncestor(g_picker->targetWnd, GA_ROOT);
+            wchar_t cls[64]{};
+            GetClassNameW(root ? root : g_picker->targetWnd, cls, 64);
+            if (wcscmp(cls, L"Shell_TrayWnd") != 0 &&
+                wcscmp(cls, L"Shell_SecondaryTrayWnd") != 0)
+            {
+                FinishPicker(true);
+                return false;
+            }
+        }
+    }
+    g_picker->wasDown = down;
+    return true;
 }
 } // namespace
 
 void RegisterScrollCaptureClass(HINSTANCE instance)
 {
     WNDCLASSEXW wc{ sizeof(wc) };
-    wc.lpfnWndProc = PickerProc;
+    wc.lpfnWndProc = FrameProc;
     wc.hInstance = instance;
-    wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
-    wc.lpszClassName = kPickerClass;
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kFrameClass;
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(NULL_BRUSH));
     RegisterClassExW(&wc);
 }
 
@@ -417,36 +482,37 @@ bool RunScrollCaptureSession(HWND owner, CaptureResult& out)
     g_picker = &state;
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
-    RECT vs{};
-    vs.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    vs.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    vs.right = vs.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    vs.bottom = vs.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-
-    HWND overlay = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-        kPickerClass,
-        L"ScreenCapPlus Scroll Picker",
+    state.frame = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        kFrameClass,
+        L"",
         WS_POPUP,
-        vs.left, vs.top, RectWidth(vs), RectHeight(vs),
+        0, 0, 0, 0,
         owner, nullptr, instance, nullptr);
-    SetLayeredWindowAttributes(overlay, 0, 255, LWA_ALPHA);
-    state.overlays.push_back(overlay);
-    ShowWindow(overlay, SW_SHOW);
-    SetForegroundWindow(overlay);
-    SetFocus(overlay);
-    SetTimer(overlay, 1, 50, nullptr);
+    SetLayeredWindowAttributes(state.frame, 0, 220, LWA_ALPHA);
+    ShowWindow(state.frame, SW_HIDE);
 
-    MSG msg{};
-    while (!state.finished && GetMessageW(&msg, nullptr, 0, 0) > 0)
+    // Do NOT steal foreground — avoids taskbar flashing.
+    SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+
+    while (!state.finished)
     {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE)
+        if (!PickerTick())
+            break;
+
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
-            FinishPicker(false);
-            continue;
+            if (msg.message == WM_QUIT)
+            {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                FinishPicker(false);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        Sleep(16);
     }
 
     const bool okPick = state.success && state.targetWnd && !RectEmpty(state.targetRect);
@@ -457,7 +523,7 @@ bool RunScrollCaptureSession(HWND owner, CaptureResult& out)
     if (!okPick)
         return false;
 
-    Sleep(150);
+    Sleep(120);
     HBITMAP bmp = RunScrollEngine(target, rect);
     if (!bmp)
         return false;
