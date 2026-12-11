@@ -686,8 +686,17 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     switch (msg)
     {
     case WM_TIMER:
-        if (wParam == 1 && g_picker && !g_picker->finished && !g_picker->dragging)
+        if (wParam == 1 && g_picker && !g_picker->finished)
         {
+            // NOACTIVATE overlays often don't receive WM_KEYDOWN — poll Esc.
+            if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+            {
+                FinishPicker(false);
+                return 0;
+            }
+            if (g_picker->dragging)
+                return 0;
+
             POINT pt{};
             GetCursorPos(&pt);
             HWND target = HitTestWindow(pt);
@@ -840,13 +849,13 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             DeleteObject(pen);
 
             const wchar_t* tip = g_picker->manual
-                ? L"松开完成框选 · Esc 取消"
-                : L"单击用当前高亮 · 拖动可自选区域 · Esc 取消";
+                ? L"松开完成框选 · Esc / 右键取消"
+                : L"单击用当前高亮 · 拖动可自选区域 · Esc / 右键取消";
             DrawTip(mem, local.left, (std::max)(0L, local.top - 28L), tip);
         }
         else
         {
-            DrawTip(mem, 24, 24, L"移动指针自动高亮窗口 · 也可拖动框选滚动区域 · Esc 取消");
+            DrawTip(mem, 24, 24, L"移动指针自动高亮窗口 · 也可拖动框选 · Esc / 右键取消");
         }
 
         BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, SRCCOPY);
@@ -930,16 +939,35 @@ bool RunScrollCaptureSession(HWND owner, CaptureResult& out)
     SetTimer(state.overlays[0].hwnd, 1, 50, nullptr);
     SetFocus(state.overlays[0].hwnd);
 
-    MSG msg{};
-    while (!state.finished && GetMessageW(&msg, nullptr, 0, 0) > 0)
+    // Peek loop so Esc can be polled even when overlays are NOACTIVATE.
+    while (!state.finished)
     {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE)
+        if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
         {
             FinishPicker(false);
-            continue;
+            break;
         }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT)
+            {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                FinishPicker(false);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE)
+            {
+                FinishPicker(false);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (state.finished)
+            break;
+        Sleep(10);
     }
 
     const bool okPick = state.success && !RectEmpty(state.autoRect);

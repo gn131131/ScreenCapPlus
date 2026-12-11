@@ -186,9 +186,25 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         FinishCapture(g_capture->result.bitmap != nullptr);
         return 0;
     }
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+        if (g_capture && g_capture->selecting)
+        {
+            ReleaseCapture();
+            g_capture->selecting = false;
+        }
+        FinishCapture(false);
+        return 0;
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE)
+        {
+            if (g_capture && g_capture->selecting)
+            {
+                ReleaseCapture();
+                g_capture->selecting = false;
+            }
             FinishCapture(false);
+        }
         return 0;
     case WM_PAINT:
     {
