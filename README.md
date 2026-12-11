@@ -23,8 +23,8 @@
 
 ## 运行要求
 
-- Windows 10 / 11
-- [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+- Windows 10 / 11（x64）
+- 无需安装 .NET，下载后双击即可运行
 
 ## 使用方法
 
@@ -36,11 +36,10 @@
 ## 自行构建
 
 ```bash
-dotnet build -c Release
 dotnet publish -c Release -o publish
 ```
 
-生成文件在 `publish/ScreenCapPlus.exe`。
+生成自包含单文件 `publish/ScreenCapPlus.exe`（内含运行时，体积较大属正常）。
 
 ## 许可证
 

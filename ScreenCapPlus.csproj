@@ -14,9 +14,11 @@
     <Version>1.0.0</Version>
     <Authors>Pumpking</Authors>
     <Description>Lightweight floating screenshot tool with multi-monitor support</Description>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>false</SelfContained>
+    <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- Git SHA-256 repos are not yet supported by Microsoft.Build.Tasks.Git -->
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
