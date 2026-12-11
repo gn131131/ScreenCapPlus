@@ -7,10 +7,14 @@ namespace
 constexpr wchar_t kPickerClass[] = L"ScreenCapPlusScrollPicker";
 constexpr wchar_t kStatusClass[] = L"ScreenCapPlusScrollStatus";
 constexpr int kMaxResultHeight = 32000;
-constexpr int kMaxPages = 100;
-constexpr int kScrollSettleMs = 280;
-constexpr int kUnchangedLimit = 3;
+constexpr int kMaxPages = 160;
+constexpr int kScrollSettleMs = 160;
+constexpr int kStablePollMs = 70;
+constexpr int kStableWaitMaxMs = 700;
+constexpr int kUnchangedLimit = 4;
+constexpr int kMatchFailRetry = 2;
 constexpr int kDragThreshold = 6;
+constexpr int kWheelSteps = 3; // moderate step; stitch uses full-tail skip
 
 void PumpSleep(int ms);
 
@@ -247,20 +251,86 @@ double FrameDifference(const DibBits& a, const DibBits& b)
     return samples ? score / samples : 1e9;
 }
 
-int FindAppendSkip(const DibBits& prev, const DibBits& next)
+double RowDifference(const DibBits& a, const DibBits& b, int y)
 {
-    if (prev.width != next.width || prev.height <= 0 || next.height <= 0)
-        return next.height;
+    if (a.width != b.width || y < 0 || y >= a.height || y >= b.height)
+        return 1e9;
 
+    const BYTE* pa = a.bytes.data() + static_cast<size_t>(y) * a.stride;
+    const BYTE* pb = b.bytes.data() + static_cast<size_t>(y) * b.stride;
+    double score = 0;
+    int samples = 0;
+    for (int x = 0; x < a.width; x += 2)
+    {
+        const int i = x * 3;
+        const int dr = int(pa[i]) - int(pb[i]);
+        const int dg = int(pa[i + 1]) - int(pb[i + 1]);
+        const int db = int(pa[i + 2]) - int(pb[i + 2]);
+        score += dr * dr + dg * dg + db * db;
+        ++samples;
+    }
+    return samples ? score / samples : 1e9;
+}
+
+struct StickyMargins
+{
+    int top = 0;
+    int bottom = 0;
+};
+
+// Rows that stay nearly identical at the same Y after a scroll are fixed chrome
+// (title bar, sticky header/footer). Exclude them from repeated appends.
+StickyMargins DetectStickyMargins(const DibBits& prev, const DibBits& next)
+{
+    if (prev.width != next.width || prev.height != next.height || prev.height < 48)
+        return {};
+
+    const int h = prev.height;
+    constexpr double kStickyRow = 60.0;
+    const int maxEdge = h * 42 / 100;
+
+    int top = 0;
+    while (top < maxEdge && RowDifference(prev, next, top) < kStickyRow)
+        ++top;
+
+    int bottom = 0;
+    while (bottom < maxEdge && RowDifference(prev, next, h - 1 - bottom) < kStickyRow)
+        ++bottom;
+
+    if (h - top - bottom < 64)
+        return {};
+
+    return { top, bottom };
+}
+
+// Match inside the scrolling body only; skipTop/skipBottom describe the strip to append.
+bool FindAppendRange(const DibBits& prev, const DibBits& next, int& skipTop, int& skipBottom)
+{
+    skipTop = -1;
+    skipBottom = 0;
+    if (prev.width != next.width || prev.height <= 0 || next.height <= 0)
+        return false;
+    if (prev.height != next.height)
+        return false;
+
+    const StickyMargins sticky = DetectStickyMargins(prev, next);
     const int w = prev.width;
     const int h = prev.height;
-    const int band = (std::clamp)(h / 4, 24, 200);
-    const int prevStart = h - band;
+    const int bodyTop = sticky.top;
+    const int bodyBottom = h - sticky.bottom; // exclusive
+    const int bodyH = bodyBottom - bodyTop;
+    if (bodyH < 64)
+        return false;
+
+    const int band = (std::clamp)(bodyH / 5, 32, 160);
+    const int prevStart = bodyTop + (std::clamp)(bodyH * 65 / 100, 0, bodyH - band);
+    const int x0 = w / 10;
+    const int x1 = w - w / 10;
 
     int bestDelta = -1;
     double bestScore = 1e100;
 
-    for (int delta = 0; delta <= h - band; ++delta)
+    for (int delta = bodyTop; delta <= bodyBottom - band; ++delta)
     {
         double score = 0;
         int samples = 0;
@@ -268,7 +338,7 @@ int FindAppendSkip(const DibBits& prev, const DibBits& next)
         {
             const BYTE* a = prev.bytes.data() + static_cast<size_t>(prevStart + y) * prev.stride;
             const BYTE* b = next.bytes.data() + static_cast<size_t>(delta + y) * next.stride;
-            for (int x = 0; x < w; x += 3)
+            for (int x = x0; x < x1; x += 2)
             {
                 const int i = x * 3;
                 const int dr = int(a[i]) - int(b[i]);
@@ -287,12 +357,23 @@ int FindAppendSkip(const DibBits& prev, const DibBits& next)
         }
     }
 
-    if (bestDelta < 0 || bestScore > 3500.0)
-        return -1;
-    return bestDelta + band;
+    // Downward scroll moves the band up within the body ⇒ bestDelta < prevStart.
+    if (bestDelta < bodyTop || bestDelta >= prevStart || bestScore > 2200.0)
+        return false;
+
+    // prev[prevStart .. bodyBottom) ↔ next[bestDelta ..); new body pixels start after that.
+    int skip = bestDelta + (bodyBottom - prevStart);
+    if (skip < bodyTop)
+        skip = bodyTop;
+    if (skip >= bodyBottom)
+        return false;
+
+    skipTop = skip;
+    skipBottom = sticky.bottom;
+    return true;
 }
 
-HBITMAP AppendBitmap(HBITMAP base, HBITMAP next, int skipTop)
+HBITMAP AppendBitmap(HBITMAP base, HBITMAP next, int skipTop, int skipBottom)
 {
     BITMAP ab{}, bb{};
     if (!GetObjectW(base, sizeof(ab), &ab) || !GetObjectW(next, sizeof(bb), &bb))
@@ -301,7 +382,11 @@ HBITMAP AppendBitmap(HBITMAP base, HBITMAP next, int skipTop)
         return nullptr;
 
     skipTop = (std::max)(0, (std::min)(skipTop, static_cast<int>(bb.bmHeight)));
-    const int addH = static_cast<int>(bb.bmHeight) - skipTop;
+    skipBottom = (std::max)(0, skipBottom);
+    if (skipTop + skipBottom >= static_cast<int>(bb.bmHeight))
+        return nullptr;
+
+    const int addH = static_cast<int>(bb.bmHeight) - skipTop - skipBottom;
     if (addH <= 0)
         return nullptr;
 
@@ -432,34 +517,20 @@ void ScrollTarget(HWND hwnd, const RECT& rect, bool upward)
 {
     const int cx = (rect.left + rect.right) / 2;
     const int cy = (rect.top + rect.bottom) / 2;
-    const short wheel = static_cast<short>(upward ? (WHEEL_DELTA * 4) : (-WHEEL_DELTA * 4));
+    const short wheel = static_cast<short>(upward ? (WHEEL_DELTA * kWheelSteps) : (-WHEEL_DELTA * kWheelSteps));
 
+    // Only one real wheel event. PAGE/LINE/duplicate PostMessage used to jump
+    // entire viewports (or fling Chromium pages straight to the bottom).
     if (IsWindow(hwnd))
-    {
         SetForegroundWindow(hwnd);
-        SetFocus(hwnd);
-    }
     SetCursorPos(cx, cy);
-    Sleep(30);
+    Sleep(20);
 
-    INPUT inputs[1]{};
-    inputs[0].type = INPUT_MOUSE;
-    inputs[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-    inputs[0].mi.mouseData = static_cast<DWORD>(wheel);
-    SendInput(1, inputs, sizeof(INPUT));
-
-    if (IsWindow(hwnd))
-    {
-        PostMessageW(hwnd, WM_MOUSEWHEEL,
-                     MAKEWPARAM(0, static_cast<WORD>(wheel)),
-                     MAKELPARAM(static_cast<WORD>(cx), static_cast<WORD>(cy)));
-        PostMessageW(hwnd, WM_VSCROLL,
-                     MAKEWPARAM(upward ? SB_PAGEUP : SB_PAGEDOWN, 0), 0);
-        PostMessageW(hwnd, WM_VSCROLL,
-                     MAKEWPARAM(upward ? SB_LINEUP : SB_LINEDOWN, 0), 0);
-        if (upward)
-            PostMessageW(hwnd, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
-    }
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_WHEEL;
+    input.mi.mouseData = static_cast<DWORD>(wheel);
+    SendInput(1, &input, sizeof(INPUT));
 }
 
 void PumpSleep(int ms)
@@ -477,57 +548,38 @@ void PumpSleep(int ms)
     }
 }
 
-void ScrollToTop(HWND target, const RECT& rect)
+HBITMAP WaitForStableCapture(const RECT& rect, const wchar_t* waitingTip)
 {
-    CreateStatusTip(rect);
-    SetStatusTip(L"正在滚到顶部… 请勿移动鼠标 · Esc 取消");
+    // Short settle after scroll, then poll until two frames look alike.
+    PumpSleep(kScrollSettleMs);
 
-    if (IsWindow(target))
-        PostMessageW(target, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
+    HBITMAP current = CaptureMonitorBitmap(rect);
+    if (!current)
+        return nullptr;
 
-    HBITMAP prev = CaptureMonitorBitmap(rect);
-    int unchanged = 0;
-    for (int i = 0; i < 80; ++i)
+    const ULONGLONG start = GetTickCount64();
+    while (GetTickCount64() - start < static_cast<ULONGLONG>(kStableWaitMaxMs))
     {
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
             break;
+        if (waitingTip)
+            SetStatusTip(waitingTip);
 
-        wchar_t tip[160];
-        swprintf_s(tip, L"正在滚到顶部… (%d) 请勿移动鼠标 · Esc 取消", i + 1);
-        SetStatusTip(tip);
-
-        ScrollTarget(target, rect, true);
-        PumpSleep(kScrollSettleMs);
-
-        HBITMAP cur = CaptureMonitorBitmap(rect);
-        if (!cur)
+        PumpSleep(kStablePollMs);
+        HBITMAP next = CaptureMonitorBitmap(rect);
+        if (!next)
             break;
 
         DibBits a{}, b{};
-        bool same = false;
-        if (prev && GetDib(prev, a) && GetDib(cur, b))
-            same = FrameDifference(a, b) < 25.0;
+        const bool ok = GetDib(current, a) && GetDib(next, b);
+        const double diff = ok ? FrameDifference(a, b) : 1e9;
+        DeleteObject(current);
+        current = next;
 
-        if (prev)
-            DeleteObject(prev);
-        prev = cur;
-
-        if (same)
-        {
-            if (++unchanged >= kUnchangedLimit)
-                break;
-        }
-        else
-        {
-            unchanged = 0;
-        }
+        if (diff < 28.0)
+            break;
     }
-    if (prev)
-        DeleteObject(prev);
-
-    if (IsWindow(target))
-        PostMessageW(target, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
-    PumpSleep(120);
+    return current;
 }
 
 HBITMAP RunScrollEngine(HWND target, RECT rect)
@@ -545,14 +597,8 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
         target = WindowFromPoint(c);
     }
 
-    // Always try to start from the top so a half-scrolled page still captures fully.
-    ScrollToTop(target, rect);
-    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
-    {
-        DestroyStatusTip();
-        return nullptr;
-    }
-
+    // Start from the user's current scroll position (do not jump to top).
+    CreateStatusTip(rect);
     SetStatusTip(L"正在滚动截屏… 请勿移动鼠标 · Esc 取消");
 
     HBITMAP result = CaptureMonitorBitmap(rect);
@@ -564,6 +610,7 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
 
     HBITMAP prevFrame = static_cast<HBITMAP>(CopyImage(result, IMAGE_BITMAP, 0, 0, 0));
     int unchanged = 0;
+    int matchFails = 0;
     bool cancelled = false;
 
     for (int page = 0; page < kMaxPages; ++page)
@@ -585,9 +632,10 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
         SetStatusTip(tip);
 
         ScrollTarget(target, rect, false);
-        PumpSleep(kScrollSettleMs);
 
-        HBITMAP frame = CaptureMonitorBitmap(rect);
+        wchar_t waitTip[160];
+        swprintf_s(waitTip, L"等待加载稳定… 第 %d 屏 · 请勿移动鼠标 · Esc 取消", page + 1);
+        HBITMAP frame = WaitForStableCapture(rect, waitTip);
         if (!frame)
             break;
 
@@ -608,11 +656,35 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
             continue;
         }
 
-        int skip = FindAppendSkip(prevBits, nextBits);
-        if (skip < 0)
-            skip = nextBits.height / 2;
+        int skipTop = -1;
+        int skipBottom = 0;
+        bool matched = FindAppendRange(prevBits, nextBits, skipTop, skipBottom);
+        if (!matched)
+        {
+            // Weak match: wait and recapture — do not scroll again.
+            DeleteObject(frame);
+            if (++matchFails > kMatchFailRetry)
+                break;
 
-        const int added = nextBits.height - skip;
+            SetStatusTip(L"拼接未对齐，等待重试… 请勿移动鼠标 · Esc 取消");
+            PumpSleep(kScrollSettleMs);
+            frame = WaitForStableCapture(rect, waitTip);
+            if (!frame)
+                break;
+            if (!GetDib(prevFrame, prevBits) || !GetDib(frame, nextBits))
+            {
+                DeleteObject(frame);
+                break;
+            }
+            matched = FindAppendRange(prevBits, nextBits, skipTop, skipBottom);
+            if (!matched)
+            {
+                DeleteObject(frame);
+                continue;
+            }
+        }
+
+        const int added = nextBits.height - skipTop - skipBottom;
         if (added <= 2)
         {
             ++unchanged;
@@ -623,18 +695,16 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
         }
 
         unchanged = 0;
-        HBITMAP stitched = AppendBitmap(result, frame, skip);
+        matchFails = 0;
+        HBITMAP stitched = AppendBitmap(result, frame, skipTop, skipBottom);
+        DeleteObject(prevFrame);
+        prevFrame = static_cast<HBITMAP>(CopyImage(frame, IMAGE_BITMAP, 0, 0, 0));
         DeleteObject(frame);
         if (!stitched)
             break;
 
         DeleteObject(result);
         result = stitched;
-
-        DeleteObject(prevFrame);
-        prevFrame = CaptureMonitorBitmap(rect);
-        if (!prevFrame)
-            break;
 
         BITMAP bm{};
         if (GetObjectW(result, sizeof(bm), &bm) && bm.bmHeight >= kMaxResultHeight)
