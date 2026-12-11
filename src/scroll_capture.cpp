@@ -5,11 +5,14 @@
 namespace
 {
 constexpr wchar_t kPickerClass[] = L"ScreenCapPlusScrollPicker";
+constexpr wchar_t kStatusClass[] = L"ScreenCapPlusScrollStatus";
 constexpr int kMaxResultHeight = 32000;
 constexpr int kMaxPages = 100;
 constexpr int kScrollSettleMs = 280;
 constexpr int kUnchangedLimit = 3;
 constexpr int kDragThreshold = 6;
+
+void PumpSleep(int ms);
 
 struct OverlaySurface
 {
@@ -325,6 +328,106 @@ HBITMAP AppendBitmap(HBITMAP base, HBITMAP next, int skipTop)
     return out;
 }
 
+struct StatusTip
+{
+    HWND hwnd = nullptr;
+    wchar_t text[160]{};
+};
+
+StatusTip* g_status = nullptr;
+
+LRESULT CALLBACK StatusProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg)
+    {
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(20, 22, 28));
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 174, 255));
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, 0, 0, rc.right, rc.bottom);
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(240, 244, 250));
+        if (g_status)
+        {
+            RECT textRc = rc;
+            InflateRect(&textRc, -12, -8);
+            DrawTextW(hdc, g_status->text, -1, &textRc,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+HWND CreateStatusTip(const RECT& nearRect)
+{
+    if (!g_status)
+        g_status = new StatusTip();
+
+    const int width = 420;
+    const int height = 40;
+    int x = nearRect.left + (RectWidth(nearRect) - width) / 2;
+    int y = nearRect.top - height - 12;
+    if (y < GetSystemMetrics(SM_YVIRTUALSCREEN) + 8)
+        y = nearRect.bottom + 12;
+
+    if (!g_status->hwnd)
+    {
+        g_status->hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            kStatusClass,
+            L"",
+            WS_POPUP,
+            x, y, width, height,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        SetLayeredWindowAttributes(g_status->hwnd, 0, 235, LWA_ALPHA);
+    }
+    else
+    {
+        SetWindowPos(g_status->hwnd, HWND_TOPMOST, x, y, width, height,
+                     SWP_NOACTIVATE);
+    }
+    ShowWindow(g_status->hwnd, SW_SHOWNOACTIVATE);
+    return g_status->hwnd;
+}
+
+void SetStatusTip(const wchar_t* text)
+{
+    if (!g_status || !g_status->hwnd)
+        return;
+    wcsncpy_s(g_status->text, text, _TRUNCATE);
+    InvalidateRect(g_status->hwnd, nullptr, FALSE);
+    UpdateWindow(g_status->hwnd);
+}
+
+void DestroyStatusTip()
+{
+    if (!g_status)
+        return;
+    if (g_status->hwnd)
+        DestroyWindow(g_status->hwnd);
+    delete g_status;
+    g_status = nullptr;
+}
+
 void ScrollTarget(HWND hwnd, const RECT& rect, bool upward)
 {
     const int cx = (rect.left + rect.right) / 2;
@@ -376,6 +479,9 @@ void PumpSleep(int ms)
 
 void ScrollToTop(HWND target, const RECT& rect)
 {
+    CreateStatusTip(rect);
+    SetStatusTip(L"正在滚到顶部…  Esc 取消");
+
     if (IsWindow(target))
         PostMessageW(target, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
 
@@ -385,6 +491,10 @@ void ScrollToTop(HWND target, const RECT& rect)
     {
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
             break;
+
+        wchar_t tip[160];
+        swprintf_s(tip, L"正在滚到顶部… (%d)  Esc 取消", i + 1);
+        SetStatusTip(tip);
 
         ScrollTarget(target, rect, true);
         PumpSleep(kScrollSettleMs);
@@ -437,18 +547,41 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
 
     // Always try to start from the top so a half-scrolled page still captures fully.
     ScrollToTop(target, rect);
+    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+    {
+        DestroyStatusTip();
+        return nullptr;
+    }
+
+    SetStatusTip(L"正在滚动截屏…  Esc 取消");
 
     HBITMAP result = CaptureMonitorBitmap(rect);
     if (!result)
+    {
+        DestroyStatusTip();
         return nullptr;
+    }
 
     HBITMAP prevFrame = static_cast<HBITMAP>(CopyImage(result, IMAGE_BITMAP, 0, 0, 0));
     int unchanged = 0;
+    bool cancelled = false;
 
     for (int page = 0; page < kMaxPages; ++page)
     {
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+        {
+            cancelled = true;
             break;
+        }
+
+        BITMAP bmInfo{};
+        int heightPx = 0;
+        if (GetObjectW(result, sizeof(bmInfo), &bmInfo))
+            heightPx = bmInfo.bmHeight;
+
+        wchar_t tip[160];
+        swprintf_s(tip, L"正在滚动截屏… 第 %d 屏 · %d px  Esc 取消", page + 1, heightPx);
+        SetStatusTip(tip);
 
         ScrollTarget(target, rect, false);
         PumpSleep(kScrollSettleMs);
@@ -509,6 +642,28 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
 
     if (prevFrame)
         DeleteObject(prevFrame);
+
+    if (cancelled)
+    {
+        SetStatusTip(L"已取消滚动截屏");
+        PumpSleep(700);
+        DestroyStatusTip();
+        DeleteObject(result);
+        return nullptr;
+    }
+
+    BITMAP doneBm{};
+    int doneH = 0, doneW = 0;
+    if (GetObjectW(result, sizeof(doneBm), &doneBm))
+    {
+        doneW = doneBm.bmWidth;
+        doneH = doneBm.bmHeight;
+    }
+    wchar_t doneTip[160];
+    swprintf_s(doneTip, L"滚动截屏完成  %d × %d", doneW, doneH);
+    SetStatusTip(doneTip);
+    PumpSleep(900);
+    DestroyStatusTip();
     return result;
 }
 
@@ -717,13 +872,21 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 void RegisterScrollCaptureClass(HINSTANCE instance)
 {
-    WNDCLASSEXW wc{ sizeof(wc) };
-    wc.lpfnWndProc = PickerProc;
-    wc.hInstance = instance;
-    wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
-    wc.lpszClassName = kPickerClass;
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    RegisterClassExW(&wc);
+    WNDCLASSEXW picker{ sizeof(picker) };
+    picker.lpfnWndProc = PickerProc;
+    picker.hInstance = instance;
+    picker.hCursor = LoadCursorW(nullptr, IDC_CROSS);
+    picker.lpszClassName = kPickerClass;
+    picker.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    RegisterClassExW(&picker);
+
+    WNDCLASSEXW status{ sizeof(status) };
+    status.lpfnWndProc = StatusProc;
+    status.hInstance = instance;
+    status.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    status.lpszClassName = kStatusClass;
+    status.hbrBackground = static_cast<HBRUSH>(GetStockObject(NULL_BRUSH));
+    RegisterClassExW(&status);
 }
 
 bool RunScrollCaptureSession(HWND owner, CaptureResult& out)
