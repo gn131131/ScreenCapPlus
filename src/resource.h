@@ -2,6 +2,7 @@
 
 #define IDI_APP           101
 #define IDM_CAPTURE       1001
+#define IDM_SCROLL_CAPTURE 1006
 #define IDM_HIDE_ALL      1002
 #define IDM_SHOW_ALL      1003
 #define IDM_CLOSE_ALL     1004

@@ -25,9 +25,11 @@ cl %CFLAGS% /c src\capture.cpp /Fobuild\obj\capture.obj
 if errorlevel 1 exit /b 1
 cl %CFLAGS% /c src\floating.cpp /Fobuild\obj\floating.obj
 if errorlevel 1 exit /b 1
+cl %CFLAGS% /c src\scroll_capture.cpp /Fobuild\obj\scroll_capture.obj
+if errorlevel 1 exit /b 1
 
 link /nologo /SUBSYSTEM:WINDOWS /OUT:publish\ScreenCapPlus.exe ^
-  build\obj\main.obj build\obj\capture.obj build\obj\floating.obj build\obj\app.res %LIBS%
+  build\obj\main.obj build\obj\capture.obj build\obj\floating.obj build\obj\scroll_capture.obj build\obj\app.res %LIBS%
 if errorlevel 1 exit /b 1
 
 echo.

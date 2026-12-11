@@ -1,5 +1,6 @@
 #include "capture.h"
 #include "floating.h"
+#include "scroll_capture.h"
 
 namespace
 {
@@ -19,6 +20,7 @@ void ShowTrayMenu(HWND hwnd)
     GetCursorPos(&pt);
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, IDM_CAPTURE, L"开始截图(&S)");
+    AppendMenuW(menu, MF_STRING, IDM_SCROLL_CAPTURE, L"滚动截屏(&R)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_HIDE_ALL, L"隐藏全部(&H)");
     AppendMenuW(menu, MF_STRING, IDM_SHOW_ALL, L"显示全部(&U)");
@@ -30,6 +32,18 @@ void ShowTrayMenu(HWND hwnd)
     DestroyMenu(menu);
 }
 
+void ShowCaptureResult(const CaptureResult& result)
+{
+    if (!result.bitmap)
+        return;
+    CreateFloatingShot(
+        result.bitmap,
+        result.screenBounds.left,
+        result.screenBounds.top,
+        RectWidth(result.screenBounds),
+        RectHeight(result.screenBounds));
+}
+
 void BeginCapture(HWND hwnd)
 {
     if (g_capturing)
@@ -37,15 +51,21 @@ void BeginCapture(HWND hwnd)
     g_capturing = true;
 
     CaptureResult result{};
-    if (RunCaptureSession(hwnd, result) && result.bitmap)
-    {
-        CreateFloatingShot(
-            result.bitmap,
-            result.screenBounds.left,
-            result.screenBounds.top,
-            RectWidth(result.screenBounds),
-            RectHeight(result.screenBounds));
-    }
+    if (RunCaptureSession(hwnd, result))
+        ShowCaptureResult(result);
+
+    g_capturing = false;
+}
+
+void BeginScrollCapture(HWND hwnd)
+{
+    if (g_capturing)
+        return;
+    g_capturing = true;
+
+    CaptureResult result{};
+    if (RunScrollCaptureSession(hwnd, result))
+        ShowCaptureResult(result);
 
     g_capturing = false;
 }
@@ -71,6 +91,7 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         switch (LOWORD(wParam))
         {
         case IDM_CAPTURE: BeginCapture(hwnd); break;
+        case IDM_SCROLL_CAPTURE: BeginScrollCapture(hwnd); break;
         case IDM_HIDE_ALL: HideAllShots(true); break;
         case IDM_SHOW_ALL: HideAllShots(false); break;
         case IDM_CLOSE_ALL: CloseAllShots(); break;
@@ -116,6 +137,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr);
 
     RegisterCaptureClass(instance);
+    RegisterScrollCaptureClass(instance);
     RegisterFloatingClass(instance);
 
     const int cx = GetSystemMetrics(SM_CXICON);
