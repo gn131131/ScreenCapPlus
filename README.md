@@ -1,45 +1,51 @@
 # ScreenCapPlus
 
-Lightweight floating screenshot tool for Windows. Click once, drag a region, and the capture stays on top as a borderless, movable pin — across **all monitors**.
+轻量级 Windows 悬浮截图工具。点一下托盘图标框选区域，截图会以无边框、置顶、可拖动的形式钉在屏幕上，并支持**多显示器**。
 
-**Author:** Pumpking · **Version:** 1.0.0
+**作者：** Pumpking · **版本：** 1.0.0
 
-Inspired by the classic [ScreenCap](https://processchecker.com/file/ScreenCap.exe.html) by ftchan5 (2008). This is a from-scratch rewrite with multi-monitor support.
+灵感来自经典小工具 ScreenCap（ftchan5，2008），本项目为完整重写，并补上多屏支持。
 
-## Features
+## 功能
 
-- Tray-icon capture — left-click to start
-- Region select on any / across monitors
-- Borderless, always-on-top floating shots
-- Drag to move · double-click to close
-- Multiple pins at once
-- Right-click a pin: Save / Copy / Hide
-- Tray menu: Hide All / Show All / Close All / Exit
-- `Esc` cancels capture or closes the focused pin
+- 托盘左键一键截图
+- 可在任意显示器框选，支持跨屏选区
+- 截图无边框、始终置顶、可拖动
+- 双击关闭单张截图
+- 可同时保留多张
+- 截图右键：保存 / 复制 / 隐藏
+- 托盘菜单：隐藏全部 / 显示全部 / 关闭全部 / 退出
+- `Esc` 取消截图，或关闭当前聚焦的图钉
 
-## Requirements
+## 下载
 
-- Windows 10/11
+到 [Releases](https://github.com/gn131131/ScreenCapPlus/releases) 页面，打开最新版本后下载附件里的 **`ScreenCapPlus.exe`**，保存后直接运行即可。
+
+> 只有把 exe 作为 Release 的 **Assets（附件）** 上传后，别人才能在 Release 页直接下载。仅发布源码压缩包时看不到独立 exe。
+
+## 运行要求
+
+- Windows 10 / 11
 - [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
 
-## Build
+## 使用方法
+
+1. 运行 `ScreenCapPlus.exe`（无主窗口，只显示托盘图标）
+2. 左键点击托盘图标开始截图
+3. 拖动框选区域；按 `Esc` 取消
+4. 截图钉在屏幕最上层，可随时拖动对照
+
+## 自行构建
 
 ```bash
 dotnet build -c Release
 dotnet publish -c Release -o publish
 ```
 
-Run `publish/ScreenCapPlus.exe`.
+生成文件在 `publish/ScreenCapPlus.exe`。
 
-## Usage
+## 许可证
 
-1. Start `ScreenCapPlus.exe` (tray icon only, no main window)
-2. Left-click the tray icon
-3. Drag to select; `Esc` to cancel
-4. Use the floating pin as a reference overlay
+MIT，详见 [LICENSE](LICENSE)。
 
-## License
-
-MIT — see [LICENSE](LICENSE).
-
-Concept inspired by ScreenCap (ftchan5 / CUHK, 2008); all code here is original.
+概念灵感来自 ScreenCap（ftchan5 / CUHK，2008）；本仓库代码均为原创。
