@@ -1,8 +1,8 @@
 # ScreenCapPlus
 
-轻量级 Windows 悬浮截图工具。点一下托盘图标框选区域，截图会以无边框、置顶、可拖动的形式钉在屏幕上，并支持**多显示器**。
+轻量级 Windows 悬浮截图工具（原生 C++/Win32）。点一下托盘图标框选区域，截图会以无边框、置顶、可拖动的形式钉在屏幕上，并支持**多显示器**。
 
-**作者：** Pumpking · **版本：** 1.0.0
+**作者：** Pumpking · **版本：** 1.1.0
 
 灵感来自经典小工具 ScreenCap（ftchan5，2008），本项目为完整重写，并补上多屏支持。
 
@@ -24,7 +24,7 @@
 ## 运行要求
 
 - Windows 10 / 11（x64）
-- 无需安装 .NET，下载后双击即可运行
+- 无需安装运行库，下载后双击即可使用（约 180KB）
 
 ## 使用方法
 
@@ -35,11 +35,13 @@
 
 ## 自行构建
 
-```bash
-dotnet publish -c Release -o publish
+需要 Visual Studio 2022（含「使用 C++ 的桌面开发」）。
+
+```bat
+build.bat
 ```
 
-生成自包含单文件 `publish/ScreenCapPlus.exe`（内含运行时，体积较大属正常）。
+生成文件：`publish\ScreenCapPlus.exe`。
 
 ## 许可证
 

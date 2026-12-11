@@ -1,20 +1,21 @@
-## Build
-bin/
-obj/
+## Native build
+build/
 publish/
-out/
 *.user
 *.suo
-*.userosscache
-*.sln.docstates
+*.obj
+*.res
+*.exe
+*.pdb
+*.ilk
 
-## IDE
+## Legacy .NET
+bin/
+obj/
+
+## IDE / OS
 .vs/
 .idea/
-*.swp
-*~
-
-## OS
 Thumbs.db
 Desktop.ini
 .DS_Store
