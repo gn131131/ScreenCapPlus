@@ -82,10 +82,28 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     switch (msg)
     {
     case WM_TRAYICON:
-        if (lParam == WM_LBUTTONUP)
-            BeginCapture(hwnd);
+        if (lParam == WM_LBUTTONDBLCLK)
+        {
+            KillTimer(hwnd, 1);
+            BeginScrollCapture(hwnd);
+        }
+        else if (lParam == WM_LBUTTONUP)
+        {
+            // Delay single-click so double-click can cancel it.
+            SetTimer(hwnd, 1, GetDoubleClickTime(), nullptr);
+        }
         else if (lParam == WM_RBUTTONUP)
+        {
+            KillTimer(hwnd, 1);
             ShowTrayMenu(hwnd);
+        }
+        return 0;
+    case WM_TIMER:
+        if (wParam == 1)
+        {
+            KillTimer(hwnd, 1);
+            BeginCapture(hwnd);
+        }
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wParam))
@@ -173,7 +191,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_tray.uCallbackMessage = WM_TRAYICON;
     g_tray.hIcon = g_iconSmall ? g_iconSmall : g_iconLarge;
-    wcscpy_s(g_tray.szTip, L"ScreenCapPlus — 点击开始截图");
+    wcscpy_s(g_tray.szTip, L"ScreenCapPlus — 单击截图，双击滚动截屏");
     Shell_NotifyIconW(NIM_ADD, &g_tray);
 
     MSG msg{};

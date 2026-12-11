@@ -382,7 +382,7 @@ HWND CreateStatusTip(const RECT& nearRect)
     if (!g_status)
         g_status = new StatusTip();
 
-    const int width = 420;
+    const int width = 520;
     const int height = 40;
     int x = nearRect.left + (RectWidth(nearRect) - width) / 2;
     int y = nearRect.top - height - 12;
@@ -480,7 +480,7 @@ void PumpSleep(int ms)
 void ScrollToTop(HWND target, const RECT& rect)
 {
     CreateStatusTip(rect);
-    SetStatusTip(L"正在滚到顶部…  Esc 取消");
+    SetStatusTip(L"正在滚到顶部… 请勿移动鼠标 · Esc 取消");
 
     if (IsWindow(target))
         PostMessageW(target, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
@@ -493,7 +493,7 @@ void ScrollToTop(HWND target, const RECT& rect)
             break;
 
         wchar_t tip[160];
-        swprintf_s(tip, L"正在滚到顶部… (%d)  Esc 取消", i + 1);
+        swprintf_s(tip, L"正在滚到顶部… (%d) 请勿移动鼠标 · Esc 取消", i + 1);
         SetStatusTip(tip);
 
         ScrollTarget(target, rect, true);
@@ -553,7 +553,7 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
         return nullptr;
     }
 
-    SetStatusTip(L"正在滚动截屏…  Esc 取消");
+    SetStatusTip(L"正在滚动截屏… 请勿移动鼠标 · Esc 取消");
 
     HBITMAP result = CaptureMonitorBitmap(rect);
     if (!result)
@@ -580,7 +580,8 @@ HBITMAP RunScrollEngine(HWND target, RECT rect)
             heightPx = bmInfo.bmHeight;
 
         wchar_t tip[160];
-        swprintf_s(tip, L"正在滚动截屏… 第 %d 屏 · %d px  Esc 取消", page + 1, heightPx);
+        swprintf_s(tip, L"正在滚动截屏… 第 %d 屏 · %d px · 请勿移动鼠标 · Esc 取消",
+                   page + 1, heightPx);
         SetStatusTip(tip);
 
         ScrollTarget(target, rect, false);
